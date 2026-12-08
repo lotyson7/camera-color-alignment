@@ -48,3 +48,20 @@ Even when locking the stock camera white balance to `4500K`, the `1×` and `3.5�
    ```bash
    python watch_phone_and_align.py
    ```
+
+## Benchmark Comparison on Volga2K (N = 1,262)
+
+We evaluate **PA-DCR** (training-free, online fitting) on the full **Volga2K** dataset (Huawei P40 Pro IMX700 RGGB vs. IMX608 RYYB, $N = 1,262$ pairs) against classic training-free baselines and **cmKAN (ICCV 2025)**:
+
+| Method | Training-Free | Mean $\Delta E_{00}$ ↓ | Median $\Delta E_{00}$ ↓ | PSNR (dB) ↑ |
+| :--- | :---: | :---: | :---: | :---: |
+| Unaligned (Baseline) | — | 7.53 | 6.63 | 21.64 |
+| Histogram Matching | ✅ | 5.24 | 4.19 | 24.89 |
+| Linear 3×3 CCM | ✅ | 5.20 | 4.11 | 24.11 |
+| Reinhard (2001) | ✅ | 5.04 | 4.03 | 24.53 |
+| **PA-DCR (Ours, `Src -> Ref`)** | ✅ | **4.66** | **3.59** | **25.09** |
+| **PA-DCR (Ours, `Ref -> Src`)** | ✅ | **4.85** | **3.82** | **25.05** |
+
+### Visual Comparison (Unaligned vs. cmKAN vs. PA-DCR Forward & Reverse)
+
+![Volga2K 4-way PiP comparison](assets/compare_volga2k_4way_multi.jpg)
