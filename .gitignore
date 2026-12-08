@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+*.jpg
+*.jpeg
+*.png
+*.dng
+*.arw
+*.cr2
+*.npz
+*.cube
+*.zip
+*.json
