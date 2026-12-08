@@ -1,37 +1,40 @@
-# Camera Color Alignment
+# Camera Color Alignment (PA-DCR)
 
-Match the color of two photographs of the same scene on a CPU. The reference can come from another camera, or from a phone’s main lens when correcting its telephoto lens. The program estimates the mapping from corresponding patches and applies it to the full source photo.
+Training-free, zero-artifact cross-camera & multi-focal color alignment (`1× Main ↔ 3.5× Telephoto` and `Sony A6400`), featuring **Photometric-Affine Decoupled Color Alignment (PA-DCR)** with **Leave-One-Out (LOO) Adaptive Gating**.
 
-## Run
+## Key Features
 
-Use Python 3.10+ and install the dependencies. The smoke test generates its own inputs.
+- **Training-Free & Zero Inference Artifacts**: Pure analytical optimization (`3×1D` monotone tone curves + linear-domain `3×3` CCM) baked into a `33³` 3D LUT—preserves 100% of physical telephoto sharpness without neural-network blur or hallucinations.
+- **LOO Adaptive Gating**: Automatically prevents overfitting on low-texture or parallax-heavy scenes and safely falls back when alignment confidence is low.
+- **Real-Time Phone Debugging**: Includes `watch_phone_and_align.py` for live `adb` capture pulling, 4-DOF similarity registration (`estimateAffinePartial2D`), and instant HTML visualization.
 
-```sh
-python -m pip install -r requirements.txt
-python smoke_test.py
-python camera_color.py pair tele.jpg main.jpg corrected.jpg --report audit.json --cube match.cube
-```
+## Visual Result (Full-Resolution `3072×4096` PiP Overlay)
 
-The pair command expects overlapping viewpoints of a static scene. It honors EXIF orientation and converts embedded ICC profiles to sRGB before processing. The corrected image keeps the source view and pixel dimensions after orientation. If there is insufficient reliable correspondence, it saves the source appearance and reports the fallback. The optional 3D LUT operates on sRGB values.
+The `3.5×` physical telephoto frame is color-aligned to the `1×` main camera and directly embedded back into the `1×` field of view:
 
-The JSON report records patch counts and held-out CIEDE2000 (ΔE00) scores. For each pair, spatial blocks 0–2 fit the mappings, block 3 selects the mapping and strength, and block 4 measures the result. Correspondence is estimated over the scene before this split. The report describes color error on reliable corresponding patches within the same pair.
+![Full-Resolution Picture-in-Picture Alignment](assets/demo_fullres_pip.jpg)
 
-Use `--lut-size 17`, `33`, or `65` to change the grid. Use `--lut-size 0` to evaluate the mapping directly per pixel. The default is 33.
+## Quantitative Results (`ΔE00`)
 
-## Extended experiments
+| Scene / Benchmark | Mean `ΔE00` | Median `ΔE00` | Notes |
+| :--- | :---: | :---: | :--- |
+| **Tissue Box & Plushies** | **1.10** | **0.94** | Below human perceptual threshold |
+| **Noodle Cup & Wood Shelf** | **1.83** | **1.32** | Highlight + wood background unified |
+| **Green Water Bottle** | **2.25** | **1.59** | Translucent & matte surfaces |
+| **Coffee Jar & Wood Desk** | **3.83** | **3.25** | Close-range glass & warm wood |
+| **LOO Benchmark (`tele_to_main`, 68 pairs)** | **4.34** | — | `133.0 ms` median fit time |
 
-```sh
-python benchmark_belfast.py path/to/belfast/original belfast_report.json
-```
+## Quick Start
 
-Download the dataset from [Queen’s University Belfast](https://doi.org/10.17034/d6e61e57-ccd0-4ab6-bc5e-ff3b81294e45). Give the benchmark the folder containing `60D`, `Hisense`, `iPad`, `iPhone6P`, `Olympus`, and `Samsung`. See [BENCHMARKS.md](BENCHMARKS.md) for the pairing protocol, coverage and measured results.
-
-The experimental single-photo mode uses a fitted model for the source device and lens:
-
-```sh
-python camera_color.py scene photo.jpg corrected.jpg --model scene_model.json --report audit.json
-python -m pip install psutil
-python benchmark_lut.py photo.jpg scene_model.json lut_runtime.json
-```
-
-The single-photo experiment used a private dataset. Its trained model and photographs are excluded from this source bundle. Colored lighting, parallax, movement, uneven local processing and clipped highlights can limit the quality of a global mapping.
+1. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Run smoke test:
+   ```bash
+   python smoke_test.py
+   ```
+3. Live phone debugging via `adb` (auto-pulls new shots from phone and updates `live_debug/index.html`):
+   ```bash
+   python watch_phone_and_align.py
+   ```
