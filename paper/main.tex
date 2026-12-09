@@ -6,9 +6,10 @@
 \usepackage{geometry}
 \usepackage{hyperref}
 \usepackage{xcolor}
+\usepackage{float}
 \geometry{margin=2.2cm}
 
-\title{\textbf{PA-DCR：面向移动端多摄变焦的免训练光度-仿射解耦色彩对齐方法与端侧实现}}
+\title{\textbf{PA-DCR：面向移动端多摄变焦的免训练光度-仿射解耦色彩对齐方法、正反向外推机制与端侧实现}}
 \author{lotyson7}
 \date{2026年12月}
 
@@ -16,22 +17,51 @@
 \maketitle
 
 \begin{abstract}
-智能手机多摄系统（如 $1\times$ 主摄 24mm 与 $3.5\times$ 潜望长焦 85mm）在变焦切换时，常因传感器光谱响应、镜头镀膜及机内 ISP 局部色调映射差异而产生显著的色彩与亮度跳变。即便在专业模式下手动锁定白平衡（如固定 $4500\text{K}$），主摄与长焦重叠区域的实测色差仍高达 $\Delta E_{00} = 7.05 \sim 14.70$。现有深度学习方法虽然在标准数据集上表现良好，但存在推理开销大、易损伤物理长焦高频锐度及产生幻觉伪影等问题。本文提出一种**免训练（Training-Free）、零高频损伤**的解析色彩对齐框架——**光度-仿射解耦色彩回归（Photometric-Affine Decoupled Color Regression, PA-DCR）**。该方法将非线性色调响应（$3\times 1\text{D}$ 单调保序曲线）与线性域色彩矩阵（$3\times 3$ CCM）解耦求解，并引入**留一交叉验证（LOO）自适应门控机制**防止低纹理或大视差场景下的过拟合。最终模型烘焙为 $33^3$ 3D LUT，在移动端 CPU 上实现百毫秒级推理，并在不损失长焦原生锐度的前提下，将固定 $4500\text{K}$ 实拍场景的中位色差 $\Delta E_{00}$ 降低 $75\% \sim 87\%$（压低至 $1.50 \sim 2.91$）。
+智能手机多摄异构模组（如 $0.6\times$ 超广角、$1\times$ 大底主摄与 $3.5\times$ 潜望长焦）在连续变焦切换时，因传感器彩色滤色片阵列（Color Filter Array, CFA，如 RGGB 与 RYYB）、光谱响应函数、镜头镀膜及各路独立图像信号处理器（Image Signal Processor, ISP）的非线性色调映射差异，极易产生肉眼可见的色彩与亮度跳变。实测表明，即便在专业模式下将主摄与长焦的白平衡手动锁定为 $4500\text{K}$，两者的重叠区仍存在 $\Delta E_{00} = 7.05 \sim 14.70$ 的显著色差。现有方案面临双重困境：传统静态矩阵与全局直方图匹配难以同时消除非线性阶调差异与跨通道串色；而以 cmKAN（ICCV 2025）为代表的有监督深度学习方法依赖大量成对数据离线训练，跨设备零样本（Zero-Shot）迁移时易严重掉点，且受限于单向训练结构，无法直接实现正反向对称对齐。
+
+针对上述瓶颈，本文从“双摄重叠区域即天然在线监督信号”这一简洁物理直觉出发，提出一种\textbf{免训练（Training-Free）、双向对称、零高频损伤}的解析色彩对齐框架——\textbf{光度-仿射解耦色彩回归（Photometric-Affine Decoupled Color Regression, PA-DCR）}。系统通过四自由度（4-DOF）相似变换提取可靠重叠像素对，先在 sRGB 域利用交替最小二乘（ALS）与相邻违背者池化（PAV）保序回归拟合严格单调的 $3\times 1\text{D}$ 色调曲线，再逆伽马转入线性光学域求解带强先验正则化与物理限幅的 $3\times 3$ 色彩校正矩阵（CCM），并引入空间分块留一交叉验证（LOO）自适应门控兜底极端场景。最终连续映射烘焙为 $33^3$ 三维查找表（3D LUT），通过纯点对点三线性插值在移动端 CPU（Android Camera2 + C++17 NDK）上以约 $235\text{ ms}$ 完成 $3072\times 4096$ 全分辨率渲染，100\% 保留物理长焦原生高频锐度。在公开权威数据集 Volga2K（华为 P40 Pro，$N=1,262$ 对）上，PA-DCR 在完全免训练条件下正向（$\text{Src}\to\text{Ref}$）将中位 $\Delta E_{00}$ 从 $6.63$ 降至 $\mathbf{3.59}$（PSNR 提升 $+3.45\text{ dB}$），反向（$\text{Ref}\to\text{Src}$）降至 $\mathbf{3.82}$（PSNR 提升 $+3.41\text{ dB}$），全面超越 Reinhard、直方图匹配与线性 $3\times 3$ CCM 等经典基线；在 vivo X300 Pro 大规模实拍数据集（$303$ 组 $\text{tele}\to\text{main}$ 与 $204$ 组 $\text{main}\to\text{tele}$）、固定 $4500\text{K}$ 控制变量实验及三摄六方向全向排列组合测试中均展现出优异的泛化性与工程稳健性。
 \end{abstract}
 
-\section{引言（Introduction）}
-在现代计算摄影中，多摄异构模组（如大底广角主摄与潜望式长焦）的协同工作已成为标配。然而，由于不同模组的 CMOS 传感器滤色片阵列（CFA）、镜头透射率以及各自独立的自动曝光（AE）/自动白平衡（AWB）/局部色调映射（LTM）管线存在本质差异，同一场景在 $1\times$ 主摄与 $3.5\times$ 长焦下往往呈现出明显的色温偏移、对比度不一致甚至局部偏色。
+\section{引言与研究背景（Introduction \& Motivation）}
 
-传统工程方案主要面临两类困境：第一，出厂静态标定矩阵无法适应复杂混合光源与机内动态 ISP 曲线的变化；第二，全局直方图匹配会抬高黑位、破坏中性灰平衡（导致黑色物体发灰），而基于深度学习的图像翻译方法计算量巨大，且极易模糊 85mm 物理长焦的原生高频纹理。
+\subsection{研究背景：多摄变焦色彩跳变的物理根源}
+在现代计算摄影中，智能手机普遍采用由超广角（$0.6\times$）、大底主摄（$1\times$）与潜望式长焦（$3.5\times$）组成的异构多摄模组，以弥补单镜头物理光学变焦的体积限制。然而，当用户在拍照或录像过程中平滑拉动变焦条跨越不同物理镜头时，画面常出现突兀的冷暖跳变、对比度突变与肤色偏移，严重破坏沉浸感与专业影像一致性。
 
-针对上述问题，本文的主要贡献如下：
+造成这一现象的物理与算法根源是深度耦合的：（1）\textbf{光学与传感器硬件差异}：主摄与长焦往往采用不同厂商或不同工艺的 CMOS 传感器（例如华为 P40 Pro 采用 IMX700 RGGB 主摄与 IMX608 RYYB 长焦，vivo X300 Pro 采用不同底面积与微透镜结构的主摄和潜望长焦），其滤色片阵列（CFA）透射光谱、红外截止滤光片特性及镜头镀膜透过率均存在本质区别；（2）\textbf{独立 ISP 管线动态博弈}：由于各镜头视场角（FOV）不同，进入自动曝光（AE）、自动白平衡（AWB）与局部色调映射（LTM）统计直方图的场景内容完全不同。即便在同一光照环境下，主摄看到的是大场景均值，长焦看到的却是局部特写，导致两路 ISP 各自输出的非线性相机响应函数（CRF）与色调曲线大相径庭。
+
+\subsection{为什么选择 PA-DCR：从简单直觉到完整系统的严谨逻辑链条}
+为了系统性解决上述问题，本文并非凭空堆砌复杂模块，而是沿着\textbf{“发现痛点 $\to$ 否定不足方案 $\to$ 提炼物理直觉 $\to$ 补齐工程闭环”}的严谨逻辑链条，逐步推演出 PA-DCR 完整架构：
+
 \begin{enumerate}
-    \item \textbf{提出 PA-DCR 免训练对齐框架}：将非线性色调响应与线性域色彩串扰解耦，避免传统直方图匹配抬高黑位、破坏中性灰平衡的问题；
-    \item \textbf{引入 LOO 自适应门控}：通过空间分块留一交叉验证自动判别拟合可靠性，在纹理稀疏或大视差场景下安全回退；
-    \item \textbf{端侧全链路落地与实测验证}：实现 Android Camera2 + C++17 NDK 的 $33^3$ 3D LUT 实时管线，并在固定 $4500\text{K}$ 实拍与跨相机基准上验证了显著的色差降幅。
+    \item \textbf{起点否定一：仅靠锁定白平衡或纯线性 $3\times 3$ 矩阵为何不够？}
+    最直观的工程想法是锁定双摄白平衡（例如均固定在 $4500\text{K}$）或在出厂时标定一个固定的 $3\times 3$ 色彩校正矩阵（CCM）。但我们在 vivo X300 Pro 上进行的固定 $4500\text{K}$ 控制变量实拍（第~\ref{sec:exp_4500k} 节）证明，即便完全消除了 AWB 波动，主摄与长焦的重叠区仍残留高达 $\Delta E_{00} = 7.05 \sim 14.70$ 的色差；且在 Volga2K 重度色偏样本（$\Delta E_{00} \ge 10$）上，纯线性 $3\times 3$ CCM 仅能将色差从 $12.28$ 降至 $7.41$。原因在于：两路 ISP 施加了强烈的非线性 LTM 与伽马压缩，纯线性矩阵无法在数学上“弯曲”非线性阶调曲线。
+
+    \item \textbf{起点否定二：为何不采用有监督深度学习（如 cmKAN, ICCV 2025）？}
+    近年来，以图像自适应 3D LUT~\cite{zeng2020learning} 与基于超网络 Kolmogorov-Arnold 网络的 cmKAN~\cite{cmkan2025iccv} 为代表的深度学习方法在标准配对数据集上取得了优异指标。然而，将其部署到真实开放多摄场景时存在三大结构性痛点：
+    \begin{itemize}
+        \item \textbf{跨设备泛化受限}：有监督网络将特定传感器对（如华为 P40 Pro）的光谱与 ISP 风格死记硬背在权重中。我们对 Volga2K 预训练 cmKAN 的跨设备零样本迁移实测表明，将其直接用于 Hisense、iPad 等新设备时，色差不仅大幅反弹（$\Delta E_{76}$ 达 $9.18 \sim 16.69$），甚至出现严重负优化（例如原图 $7.19$ 恶化至 $15.05$）；
+        \item \textbf{单向映射刚性}：有监督模型按固定方向（如 $\text{Source}\to\text{Reference}$）训练，若需反向对齐（如将主摄对齐至长焦风格），必须重新构建反向数据集并从头训练独立权重，算力与存储成本翻倍；
+        \item \textbf{端侧算力与高频锐度损耗}：高分辨率（$12\text{MP}$ 以上）卷积/特征网络在移动端 CPU 上耗时高昂，且空间邻域操作极易平滑物理长焦珍贵的高频纹理。
+    \end{itemize}
+
+    \item \textbf{核心顿悟：双摄重叠区域本身就是天然的“现场考题与标准答案”}
+    跳出“离线背题库”的深度学习思维后，我们意识到一个极其简单却强有力的物理事实：\textbf{多摄拍照瞬间，主摄与长焦拍到的画面中心本来就共享同一块重叠物理区域！} 这块重叠区里成千上万对空间对齐的像素 $(\mathbf{x}_i, \mathbf{y}_i)$，就是当前光照、当前镜头、当前 ISP 状态下\textbf{零成本、高保真的现场监督信号}。我们完全不需要任何历史训练集，只需在拍照瞬间现场解出“颜色翻译规则”，用完即弃、下帧重算——从而一步实现\textbf{完全免训练、跨设备通用与正反向对称}。
+
+    \item \textbf{工程闭环：把“简单想法”打磨成可落地系统的四道防线}
+    将上述直觉转化为工业级系统，必须依次攻克四个具体挑战：（a）\textbf{几何配准不发散}：弃用易在低纹理处拉歪画面的 8-DOF 单应矩阵，改用带 RANSAC 的 \textbf{4-DOF 相似变换} 并通过尺度自判别自动对齐；（b）\textbf{非线性与串色解耦}：先在 sRGB 域通过 ALS + PAV 保序回归拟合严格单调的 $3\times 1\text{D}$ 曲线（消除黑位抬升与对比度反转），再逆伽马转入线性光学域用岭回归闭式解求 $3\times 3$ CCM（精准消除传感器光谱串色）；（c）\textbf{防止小样本与外推翻车}：引入强先验正则化与 \textbf{LOO 留一交叉验证自适应门控}，确保极端纯色或大视差场景自动安全回退；（d）\textbf{端侧极速且零锐度损失}：将连续复合映射烘焙为 $33^3$ \textbf{3D LUT}，通过 C++17 NDK 纯点对点三线性插值在 $235\text{ ms}$ 内完成 $3072\times 4096$ 全分辨率输出。
 \end{enumerate}
 
-\begin{table}[h]
+\subsection{本文主要贡献与术语对照}
+综上，本文的主要贡献总结如下：
+\begin{enumerate}
+    \item \textbf{提出免训练、双向对称的 PA-DCR 色彩对齐框架}：利用双摄重叠区在线闭式求解 $3\times 1\text{D}$ 单调色调曲线与线性域 $3\times 3$ CCM，彻底摆脱对配对训练集的依赖，实现跨机型、跨焦段的正反向通用对齐；
+    \item \textbf{揭示并解决长焦外区域外推与极端场景稳健性问题}：阐明“颜色字典外推”的数学本质，结合强先验正则化与空间分块 LOO 门控，在低纹理、纯色与大视差场景下杜绝色彩漂移；
+    \item \textbf{完成多平台大样本与端侧全链路实证}：在公开基准 Volga2K（$N=1,262$ 正反向双测）、vivo X300 Pro 大规模实拍（$303/204$ 组）、固定 $4500\text{K}$ 基线及三摄六方向排列组合上进行了详尽的定量与消融分析，并开源了 Android Camera2 + C++17 NDK 端侧实时实现。
+\end{enumerate}
+
+为方便不同背景的读者顺畅阅读，表~\ref{tab:glossary} 汇总了本文涉及的全部专有名词、英文全称、中文全称及通俗解释。
+
+\begin{table}[H]
 \centering
 \caption{本文常见专有名词与英文缩写中英文全称对照及通俗解释}
 \label{tab:glossary}
@@ -41,7 +71,7 @@
 \textbf{缩写 / 术语} & \textbf{英文全称与中文全称} & \textbf{通俗解释} \\
 \midrule
 ISP & Image Signal Processor（图像信号处理器） & 手机里把传感器原始信号变成漂亮照片的“修图芯片/管线” \\
-CFA & Color Filter Array（彩色滤色片阵列） & 传感器表面用来区分红绿蓝光线的马赛克滤镜 \\
+CFA & Color Filter Array（彩色滤色片阵列） & 传感器表面用来区分红绿蓝光线的马赛克滤镜（如 RGGB/RYYB） \\
 AE / AWB / LTM & Auto Exposure / Auto White Balance / Local Tone Mapping（自动曝光 / 自动白平衡 / 局部色调映射） & 自动控制画面明暗、冷暖色温以及局部对比度的三大核心模块 \\
 sRGB & Standard Red Green Blue（标准红绿蓝色彩空间） & 手机屏幕和网页最通用的标准颜色空间（带非线性伽马压缩） \\
 CRF & Camera Response Function（相机响应函数） & 相机把真实物理亮度压缩成照片像素值的非线性响应曲线 \\
@@ -58,81 +88,170 @@ NDK & Native Development Kit（安卓原生开发工具包） & 允许在安卓�
 \end{table}
 
 \section{研究现状（Related Work）}
-\textbf{传统统计色彩迁移与分布匹配}：Reinhard 等人~\cite{reinhard2001color} 首次提出在 $l\alpha\beta$ 空间对齐均值与方差；Piti\'e 等人~\cite{pitie2005n,pitie2007automated} 进一步提出基于连续概率密度变换的迭代分布匹配。此外，Xiao 与 Ma~\cite{xiao2006color}、Tai 等人~\cite{tai2005local}、Hwang 等人~\cite{hwang2014color}、Pouli 与 Reinhard~\cite{pouli2011progressive} 以及 Faridul 等人~\cite{faridul2014survey} 分别研究了局部区域、直方图重塑与色彩迁移综述。这类方法计算高效，但忽略了相机成像中的非线性伽马与 $3\times 3$ 矩阵耦合关系，在跨镜头场景下易产生偏色与黑位发灰。
+\textbf{传统统计色彩迁移与分布匹配}：Reinhard 等人~\cite{reinhard2001color} 首次提出在 $l\alpha\beta$ 空间对齐均值与方差；Piti\'e 等人~\cite{pitie2005n,pitie2007automated} 进一步提出基于连续概率密度变换的迭代分布匹配（IDT/MKL）。此外，Xiao 与 Ma~\cite{xiao2006color}、Tai 等人~\cite{tai2005local}、Hwang 等人~\cite{hwang2014color}、Pouli 与 Reinhard~\cite{pouli2011progressive} 以及 Faridul 等人~\cite{faridul2014survey} 分别研究了局部区域、直方图重塑与色彩迁移综述。这类方法无需训练且计算高效，但忽略了相机成像中的非线性伽马压缩与线性域 $3\times 3$ 矩阵耦合关系，在跨镜头场景下易产生偏色与黑位发灰。
 
 \textbf{相机色彩标定、CRF 建模与白平衡恒常性}：在经典 ISP 管线与辐射标定中，Debevec 与 Malik~\cite{debevec2008recovering}、Grossberg 与 Nayar~\cite{grossberg2004modeling} 提出了相机响应函数（CRF）建模；Kim 等人~\cite{kim2012new}、Chakrabarti 等人~\cite{chakrabarti2014modeling} 与 Nguyen 和 Brown~\cite{nguyen2016raw} 分析了机内非线性色彩管线；Finlayson 等人~\cite{finlayson1994color,finlayson2015color} 系统研究了多项式与根多项式色彩校正矩阵（CCM）；Karaimer 与 Brown~\cite{karaimer2016software} 开源了完整软件 ISP 管线；在白平衡与色彩恒常性方面，Gray World~\cite{buchsbaum1980spatial}、Max-RGB~\cite{land1977retinex}、Shades of Gray~\cite{finlayson2004shades}、Grey-Edge~\cite{van2007edge}、Barron 的 FFCC~\cite{barron2017fast}、Hu 等人~\cite{hu2017fc4} 以及 Afifi 等人~\cite{afifi2019color,afifi2020deep} 提出了多种光照估计与混合光源校正方法。然而，即便锁定白平衡，异构传感器的光谱灵敏度差异仍会导致显著色差。
 
-\textbf{多摄变焦与端侧深度学习增强}：针对手机多摄与端侧增强，Bychkovsky 等人~\cite{bychkovsky2011learning} 构建了 MIT-Adobe FiveK 基准；Ignatov 等人~\cite{ignatov2017dslr,ignatov2018wespe} 提出了弱监督与端到端画质增强网络；Gharbi 等人~\cite{gharbi2017deep} 提出双边网格实时局部增强；Chen 等人~\cite{chen2018learning} 与 Moran 等人~\cite{moran2020deeplpf} 探讨了暗光与局部滤镜增强；Zeng 等人~\cite{zeng2020learning}、Wang 等人~\cite{wang2021real}、Yang 等人~\cite{yang2022adaint} 与 Liu 等人~\cite{liu20234dlut} 提出了图像自适应 3D/4D LUT。在多摄变焦与对齐方面，Zhang 等人~\cite{zhang2019zoom}、Wang 等人~\cite{wang2021dual}、Lai 等人~\cite{lai2022cross}、Hasinoff 等人~\cite{hasinoff2016burst} 与 Liba 等人~\cite{liba2019handheld} 探讨了多帧合成、双摄参考对齐与色彩一致性。然而，深度学习模型依赖大量配对数据训练，且在手机端推理时容易模糊物理长焦的高频纹理。
+\textbf{多摄变焦、3D LUT 与有监督色彩匹配（含 cmKAN）}：针对手机多摄与端侧增强，Bychkovsky 等人~\cite{bychkovsky2011learning} 构建了 MIT-Adobe FiveK 基准；Ignatov 等人~\cite{ignatov2017dslr,ignatov2018wespe} 提出了弱监督与端到端画质增强网络；Gharbi 等人~\cite{gharbi2017deep} 提出双边网格实时局部增强；Chen 等人~\cite{chen2018learning} 与 Moran 等人~\cite{moran2020deeplpf} 探讨了暗光与局部滤镜增强；Zeng 等人~\cite{zeng2020learning}、Wang 等人~\cite{wang2021real}、Yang 等人~\cite{yang2022adaint} 与 Liu 等人~\cite{liu20234dlut} 提出了图像自适应 3D/4D LUT。在多摄变焦与对齐方面，Zhang 等人~\cite{zhang2019zoom}、Wang 等人~\cite{wang2021dual}、Lai 等人~\cite{lai2022cross}、Hasinoff 等人~\cite{hasinoff2016burst} 与 Liba 等人~\cite{liba2019handheld} 探讨了多帧合成与双摄参考对齐。近期，发表于 ICCV 2025 的 \textbf{cmKAN}~\cite{cmkan2025iccv} 提出了基于超网络 Kolmogorov-Arnold 网络的色彩匹配框架并发布了华为 P40 Pro 配对基准 \textbf{Volga2K}（覆盖 RAW-to-RAW、RAW-to-sRGB 与 sRGB-to-sRGB 任务），在同设备监督设定下展现了出色的拟合能力。但如前所述，cmKAN 等有监督模型需要离线训练特定相机对，跨设备零样本泛化性受限且无法直接支持反向对齐。
 
 \textbf{几何配准、鲁棒回归与质量评价}：在多摄视差配准方面，SIFT~\cite{lowe2004distinctive}、ORB~\cite{rublee2011orb}、RANSAC~\cite{fischler1981random} 与 Lucas-Kanade~\cite{lucas1981iterative} 是经典的特征匹配与对齐工具；在单调曲线与鲁棒拟合方面，PAV 保序回归~\cite{barlow1972statistical,deleeuw2009isotone} 与 Huber 鲁棒回归~\cite{huber1964robust} 能够严格保证通道映射的单调性与抗外点能力；图像质量与色差评测则广泛采用 PSNR、SSIM~\cite{wang2004image}、LPIPS~\cite{zhang2018unreasonable} 以及 CIEDE2000~\cite{sharma2005ciede2000,luo2001development}。
 
-\textbf{本文定位}：与上述方法不同，PA-DCR 无需任何训练集与 RAW 权限，仅利用双摄 JPEG 重叠区域进行纯解析求解，兼具低色差、零伪影与端侧毫秒级运行优势。
-
 \section{核心原理与数学建模（Methodology）}
 
-\noindent\textbf{通俗理解（零基础导读）：}可以把主摄和长焦想象成两位性格不同的画师——即使看着同一处风景（甚至手动把白平衡都锁在 $4500\text{K}$），主摄画得偏暖偏亮，长焦画得偏冷偏暗。PA-DCR 就像一位“实时调色翻译官”，分四步把长焦的色彩翻译成主摄的风格：
+\subsection{总体架构与零基础直觉导读}
+图~\ref{fig:pipeline} 展示了 PA-DCR 跨镜头色彩对齐系统的总体架构。与需要海量离线数据集的深度学习方法不同，PA-DCR 遵循\textbf{“现场现考现算、用完即弃”}的免训练范式：每次快门触发后，系统利用双摄天然共享的重叠画面作为现场参考标准，通过线性代数闭式解与保序回归在毫秒级内推算出全局颜色映射，最终烘焙为 $33^3$ 三维颜色查找表（3D LUT）完成全分辨率无损渲染。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{pa_dcr_pipeline_academic.png}
+\caption{PA-DCR 跨镜头色彩对齐系统总体架构图（Pipeline Overview）。系统包含 (a) 4-DOF 几何配准与重叠区过滤、(b) 光度-仿射两阶段解耦色彩回归（$3\times 1\text{D}$ 单调曲线 + 线性域 $3\times 3$ CCM）以及 (c) LOO 留一交叉验证安全门控与 $33^3$ 3D LUT 端侧极速渲染。}
+\label{fig:pipeline}
+\end{figure}
+
+\noindent\textbf{通俗理解（参考图如何驱动现场推算）：} 可以把主摄和长焦想象成两位性格不同的画师——即便面对同一处风景（甚至手动锁定 $4500\text{K}$ 白平衡），主摄画得偏暖，长焦画得偏冷。PA-DCR 充当一位“实时调色翻译官”：
 \begin{enumerate}
-    \item \textbf{找准同一块区域（4-DOF 几何配准）}：先找出主摄和长焦拍到的同一块重叠画面（只允许缩放、平移和轻微旋转，防止把画面拉歪）；
-    \item \textbf{先调亮暗和对比度（$3\times 1\text{D}$ 单调曲线）}：把红、绿、蓝三个通道各自的明暗阶调拉齐，同时保证“黑的地方依然黑、亮的地方不发灰”；
-    \item \textbf{再调三原色调色盘（线性域 $3\times 3$ 矩阵）}：在光学线性空间里微调红、绿、蓝之间的串色比例，让木头、绿色、肤色等色相完全一致；
-    \item \textbf{考前自检与查表加速（LOO 门控 + 3D LUT）}：用“留一法”自检刚刚学到的调色方案稳不稳——稳就用，不稳就自动退回安全模式；最后把调色规则做成一张 $33^3$ 的“颜色速查字典（3D LUT）”，几百毫秒就能把整张 1300 万像素长焦照片全部刷完，同时丝毫不模糊长焦的清晰度。
+    \item \textbf{找准同一块考题与标准答案（4-DOF 几何配准）}：在重叠画面里，同一物体的像素位置同时记录了待调图（考生答案 $\mathbf{x}_i$）与参考图（标准答案 $\mathbf{y}_i$）的 RGB 数值；
+    \item \textbf{先调明暗和对比度（$3\times 1\text{D}$ 单调曲线）}：把 R/G/B 三个通道各自的亮暗阶调拉齐，同时保证“黑的不发灰、亮的不反转”；
+    \item \textbf{再调三原色串色（线性域 $3\times 3$ CCM）}：逆伽马回到真实物理光强空间，用一步矩阵求逆修正传感器光谱串色，让木头、肤色、绿叶的色相严丝合缝；
+    \item \textbf{模拟考自检与查表出图（LOO 门控 + $33^3$ 3D LUT）}：用留一法自检刚刚算出的翻译规则是否稳健，不稳则自动退回安全基线；通过则烘焙为 $33^3$ 颜色字典，约 $200\text{ ms}$ 刷完 1300 万像素全图，丝毫不模糊高频细节。
 \end{enumerate}
 
-\subsection{系统总体架构与端侧部署流程}
-PA-DCR 被设计为一个轻量级、免训练的端到端色彩对齐模块，可直接嵌入 Android Camera2 拍照管线或作为独立后处理引擎运行。整个系统在手机端采用 Java/Kotlin 控制相机采集与异步调度，底层核心计算全部通过 C++17 NDK 实现。完整处理流程包含五个串联阶段：
-\begin{enumerate}
-    \item \textbf{双摄异步采集与降采样}：同步获取主摄（$1\times$）与长焦（$3.5\times$）的 sRGB 全分辨率图像，并将其快速降采样至长边 $640\text{ px}$ 的工作分辨率用于几何配准与色彩回归，大幅降低特征提取开销；
-    \item \textbf{4-DOF 几何配准与尺度自判别}：提取 ORB 特征点并通过 RANSAC 估计四自由度相似变换，自动识别主摄与长焦顺序，提取重叠区域的对齐像素对；
-    \item \textbf{PA-DCR 两阶段解耦拟合}：先在 sRGB 域通过 4 步 ALS 与 PAV 保序回归拟合 $3\times 1\text{D}$ 单调色调曲线，再转换至线性光学域（Linear-RGB）求解带强先验正则化的 $3\times 3$ 色彩校正矩阵；
-    \item \textbf{LOO 自适应门控}：基于空间分块执行留一交叉验证，若拟合结果未优于安全基线（有界线性曝光 + 白平衡），则自动触发安全回退；
-    \item \textbf{$33^3$ 3D LUT 烘焙与全分辨率渲染}：将连续复合映射预先烘焙为 $33\times 33\times 33$ 三维查找表，对 $3072\times 4096$ 全分辨率长焦图像逐像素执行三线性插值，在 $200\text{ ms}$ 内完成无高频损伤的色彩统一。
-\end{enumerate}
-
-\subsection{四自由度（4-DOF）几何配准}
-主摄（$I_{\text{main}}$）与长焦（$I_{\text{tele}}$）之间存在约 $3.5\times$ 的视场缩放以及手持微抖带来的平移与小角度旋转。若采用 8 自由度的单应矩阵，在纹理稀疏场景极易发生透视发散。因此，本文采用带 RANSAC 的 \textbf{4-DOF 相似变换}：
+\subsection{四自由度（4-DOF）几何配准与重叠区样本清洗}
+主摄（$I_{\text{main}}$）与长焦（$I_{\text{tele}}$）之间存在约 $3.5\times$ 的光学视场缩放以及手持微抖引入的平移与小角度旋转。若采用 8 自由度的单应矩阵（Homography），在室内白墙、桌面等纹理稀疏场景下极易发生透视发散（将矩形画面拉歪成畸变梯形）。因此，本文在降采样工作分辨率（长边 $640\text{ px}$）下提取 ORB 特征点，采用带 RANSAC 鲁棒估计的 \textbf{4-DOF 相似变换}：
 \begin{equation}
-\mathbf{x}_{\text{tele}} = s \mathbf{R}(\theta) \mathbf{x}_{\text{main}} + \mathbf{t} = \begin{bmatrix} s\cos\theta & -s\sin\theta \\ s\sin\theta & s\cos\theta \end{bmatrix} \mathbf{x}_{\text{main}} + \begin{bmatrix} t_x \\ t_y \end{bmatrix},
+\mathbf{x}_{\text{tgt}} = s \mathbf{R}(\theta) \mathbf{x}_{\text{src}} + \mathbf{t} = \begin{bmatrix} s\cos\theta & -s\sin\theta \\ s\sin\theta & s\cos\theta \end{bmatrix} \mathbf{x}_{\text{src}} + \begin{bmatrix} t_x \\ t_y \end{bmatrix},
 \end{equation}
-其中 $s$ 为尺度因子，$\theta$ 为旋转角，$\mathbf{t} = [t_x, t_y]^T$ 为平移向量。系统通过计算尺度因子 $s = \sqrt{M_{00}^2 + M_{01}^2}$ 自动判别主摄与长焦顺序，若 $s < 1.0$ 则自动交换参考帧，确保始终将长焦对齐至主摄。
+其中 $s = \sqrt{M_{00}^2 + M_{01}^2}$ 为全局尺度因子，$\theta$ 为平面旋转角，$\mathbf{t} = [t_x, t_y]^T$ 为平移向量。系统可根据尺度因子 $s$ 自动识别主摄与长焦顺序（在默认 $\text{tele}\to\text{main}$ 模式下若 $s < 1.0$ 则自动确认参考方向），而在双向测试中亦可显式锁定任意参考帧。
+
+为剔除近距离视差错配、前景遮挡边缘与传感器动态范围截断点，系统对重叠区内的对齐像素对 $(\mathbf{x}_i, \mathbf{y}_i) \in [0,1]^3 \times [0,1]^3$ 实施三重物理过滤：剔除极暗噪声区（亮度 $L < 0.04$）、高光饱和溢出区（$L > 0.94$）以及双摄亮度差异常过大的视差外点（$|L_{\text{src}} - L_{\text{tgt}}| > 0.25$），最终保留 $N$ 对高置信度样本进入色彩回归。
 
 \subsection{光度-仿射解耦色彩回归（PA-DCR）}
-设配准后的重叠区域采样点在 sRGB 域分别为长焦源像素 $\mathbf{x}_i \in [0,1]^3$ 与主摄目标像素 $\mathbf{y}_i \in [0,1]^3$（$i=1,\dots,N$）。为剔除前景遮挡与视差错配点，首先过滤亮度过暗（$L < 0.04$）、过曝（$L > 0.94$）及双摄亮度差过大（$|L_{\text{tele}} - L_{\text{main}}| > 0.25$）的样本。
+直接用单一非线性网络或高阶多项式拟合 RGB 映射极易在小样本重叠区过拟合；而仅用线性 $3\times 3$ 矩阵又无法刻画机内 ISP 的非线性色调映射差异。PA-DCR 严格遵循物理成像逆过程，将色彩回归解耦为以下两阶段闭式求解：
 
-\subsubsection{阶段一：交替最小二乘（ALS）与 $3\times 1\text{D}$ 单调保序曲线}
-首先在 sRGB 域通过 4 步交替最小二乘（ALS）联合估计粗略色彩矩阵 $\mathbf{H} \in \mathbb{R}^{3\times 3}$ 与逐样本亮度缩放因子 $S_i \in [0.25, 4.0]$：
+\subsubsection{阶段一：sRGB 域交替最小二乘（ALS）与 $3\times 1\text{D}$ 单调保序曲线}
+首先在 sRGB 域通过 4 步交替最小二乘（Alternating Least Squares, ALS）联合估计粗略色彩矩阵 $\mathbf{H} \in \mathbb{R}^{3\times 3}$ 与逐样本亮度缩放因子 $S_i \in [0.25, 4.0]$：
 \begin{equation}
 \min_{\mathbf{H}, \{S_i\}} \sum_{i=1}^{N} \| S_i \mathbf{x}_i \mathbf{H} - \mathbf{y}_i \|_2^2 + \lambda_{\text{als}} \| \mathbf{H} - \mathbf{I} \|_F^2,
 \end{equation}
-其中 $\lambda_{\text{als}} = 0.05 \cdot \text{clip}(25/N, 0.5, 4.0)$。在每次迭代中，固定 $\{S_i\}$ 求解 $\mathbf{H}$ 的岭回归闭式解；随后固定 $\mathbf{H}$，令 $\mathbf{v}_i = \mathbf{x}_i \mathbf{H}$，通过标量投影更新 $S_i$：
+其中自适应正则化权重 $\lambda_{\text{als}} = 0.05 \cdot \text{clip}(25/N, 0.5, 4.0)$ 随有效样本数动态调节。每次迭代包含两个闭式子步：（1）固定 $\{S_i\}$，求解 $\mathbf{H}$ 的岭回归闭式解；（2）固定 $\mathbf{H}$，令 $\mathbf{v}_i = \mathbf{x}_i \mathbf{H}$，通过一维标量投影更新 $S_i$：
 \begin{equation}
 S_i \leftarrow \text{clip}\left(\frac{\mathbf{v}_i^T \mathbf{y}_i}{\mathbf{v}_i^T \mathbf{v}_i + 10^{-6}},\, 0.25,\, 4.0\right).
 \end{equation}
-随后，对每个通道 $c \in \{R, G, B\}$，利用 $(x_{i,c}, \text{clip}(x_{i,c} S_i, 0, 1))$ 进行分箱，并采用 \textbf{Pool Adjacent Violators (PAV) 保序回归} 求解严格单调非递减的 $1\text{D}$ 色调曲线 $f_c(\cdot)$，最后向恒等映射做轻微收缩：$f_c(u) \leftarrow (1 - \alpha) f_c(u) + \alpha u$（$\alpha \in [0.06, 0.15]$），保证黑位不抬升且高光平滑过渡。
+随后，对每个颜色通道 $c \in \{R, G, B\}$，利用 $(x_{i,c}, \text{clip}(x_{i,c} S_i, 0, 1))$ 进行等宽分箱，并采用 \textbf{Pool Adjacent Violators (PAV) 保序回归}~\cite{barlow1972statistical,deleeuw2009isotone} 求解满足 $f_c(u_1) \le f_c(u_2)\ (\forall u_1 < u_2)$ 的严格单调非递减 $1\text{D}$ 色调曲线 $f_c(\cdot)$。最后将其向恒等映射做轻微收缩：$f_c(u) \leftarrow (1 - \alpha) f_c(u) + \alpha u$（$\alpha \in [0.06, 0.15]$），从数学上严格保证黑位不抬升、暗部不发灰且高光过渡平滑。
 
-\subsubsection{阶段二：线性域（Linear-RGB）$3\times 3$ 色彩校正矩阵}
-将经过 $3\times 1\text{D}$ 曲线校正后的像素通过标准 sRGB 逆伽马函数 $\Gamma^{-1}(\cdot)$ 转换至线性光学域：
+\subsubsection{阶段二：线性光学域（Linear-RGB）$3\times 3$ 色彩校正矩阵}
+传感器滤色片光谱串色在物理上发生于线性光强域，而非伽马压缩后的 sRGB 域。因此，我们将经过 $3\times 1\text{D}$ 曲线校正后的源像素与目标像素同时通过标准 sRGB 逆伽马函数 $\Gamma^{-1}(\cdot)$ 还原至线性光学域：
 \begin{equation}
 \Gamma^{-1}(u) = \begin{cases} u / 12.92, & u \le 0.04045 \\ ((u + 0.055)/1.055)^{2.4}, & u > 0.04045 \end{cases}
 \end{equation}
-设 $\tilde{\mathbf{X}} \in \mathbb{R}^{N\times 3}$ 与 $\tilde{\mathbf{Y}} \in \mathbb{R}^{N\times 3}$ 分别为线性域源样本与目标样本矩阵，在线性域求解带强先验正则化的 $3\times 3$ 色彩校正矩阵 $\mathbf{M}$：
+设 $\tilde{\mathbf{X}} \in \mathbb{R}^{N\times 3}$ 与 $\tilde{\mathbf{Y}} \in \mathbb{R}^{N\times 3}$ 分别为线性域源样本与目标样本矩阵，直接通过带强先验正则化的岭回归闭式解（一步 $3\times 3$ 矩阵求逆）求解色彩校正矩阵 $\mathbf{M}$：
 \begin{equation}
-\mathbf{M}^T = \left(\tilde{\mathbf{X}}^T \tilde{\mathbf{X}} + \lambda_{\text{ccm}} \mathbf{I}\right)^{-1} \left(\tilde{\mathbf{X}}^T \tilde{\mathbf{Y}} + \lambda_{\text{ccm}} \mathbf{I}\right),
+\mathbf{M}^T = \left(\tilde{\mathbf{X}}^T \tilde{\mathbf{X}} + \lambda_{\text{ccm}} \mathbf{I}\right)^{-1} \left(\tilde{\mathbf{X}}^T \tilde{\mathbf{Y}} + \lambda_{\text{ccm}} \mathbf{I}\right).
 \end{equation}
-并对 $\mathbf{M}$ 施加物理安全限幅（对角线 $\in [0.65, 1.45]$，非对角线 $\in [-0.30, 0.30]$）。
+为避免病态样本导致色彩过饱和或通道反转，对 $\mathbf{M}$ 施加物理安全限幅：对角线元素限制在 $[0.65, 1.45]$，非对角线串色元素限制在 $[-0.30, 0.30]$。最终的连续复合色彩映射定义为：
+\begin{equation}
+\mathcal{T}(\mathbf{x}) = \Gamma\!\left(\mathbf{M} \cdot \Gamma^{-1}\!\left(f(\mathbf{x})\right)\right).
+\end{equation}
 
-\subsection{留一交叉验证（LOO）自适应门控与 $33^3$ 3D LUT}
-在拟合后执行基于空间分块的留一交叉验证（Leave-One-Block-Out Cross-Validation, LOO）：将重叠区域划分为若干空间子块，每次留出一个空间块作为验证集，用其余块拟合 PA-DCR 并计算验证集上的 $\Delta E_{00}$~\cite{sharma2005ciede2000}。仅当 PA-DCR 的验证集均值优于或持平于安全基线（有界线性曝光 + 白平衡）时才启用完整 PA-DCR；否则自动回退。这一门控机制从根本上杜绝了小样本重叠区域过拟合或极端纹理缺失场景下的“色彩漂移灾难”。
+\subsection{正反向对称原理与“长焦外区域”外推机制}
+与单向训练的深度学习模型不同，PA-DCR 在数学上天然具备\textbf{双向对称性}：只需将重叠区内的 $(\mathbf{x}_i, \mathbf{y}_i)$ 角色对调，即可实现从主摄对齐长焦（$\text{main}\to\text{tele}$）或从长焦对齐主摄（$\text{tele}\to\text{main}$）。
 
-在手机端（Android Camera2 + C++17 NDK），将连续复合映射 $\mathcal{T}(\mathbf{x}) = \Gamma(\mathbf{M} \cdot \Gamma^{-1}(f(\mathbf{x})))$ 预先烘焙为 $33^3$ 三维查找表（3D LUT）。构建 $33^3$ 查找表仅需 $35,937$ 次标量/矩阵运算（耗时 $<2\text{ ms}$）；随后对 $3072\times 4096$（约 $1258$ 万像素）全分辨率长焦图像仅需执行一次三线性插值，时间复杂度严格为 $O(HW)$，CPU 耗时仅约 $200\text{ ms}$，且 100\% 保留原始高频细节，不会引入任何空间模糊或伪影。
+一个关键的物理问题是：\textbf{在“主摄对齐长焦”时，长焦视场面积仅占主摄的约 $1/12$，算法如何推算长焦根本没有拍到的主摄外围区域？}
+其本质在于：\textbf{PA-DCR 推算的是全局“颜色翻译规则（颜色字典）”，而非“空间位置规则”}。只要中心重叠区包含了足够丰富的红、绿、蓝与中性灰阶调，学到的复合映射 $\mathcal{T}(\cdot)$ 便适用于主摄外围所有同色系物体。而当中心重叠区颜色单一、主摄边缘出现重叠区从未见过的全新色相时，PA-DCR 依靠\textbf{三层数学外推保护}确保边缘自然不翻车：（1）PAV 曲线对未覆盖亮度区间作单调线性保序延伸；（2）强先验正则化项 $\lambda_{\text{ccm}}\mathbf{I}$ 在色域样本稀疏时自动将矩阵 $\mathbf{M}$ 拉向单位阵 $\mathbf{I}$，抑制未见色相的激进串色；（3）若泛化误差不达标，下述 LOO 门控将自动接管并退回保守基线。
 
-\section{实验部分（Experiments）}
+\subsection{留一交叉验证（LOO）自适应门控与 $33^3$ 3D LUT 端侧加速}
+为彻底杜绝极端纯色、剧烈运动或严重遮挡场景下的过拟合偏色，系统将重叠区域划分为 $4\times 4$ 空间子块，执行空间分块留一交叉验证（Leave-One-Block-Out Cross-Validation, LOO）：每次留出一个空间块作为验证集，用其余块拟合 PA-DCR 并在验证集上计算 CIEDE2000 色差 $\Delta E_{00}$~\cite{sharma2005ciede2000}。仅当 PA-DCR 的验证集均值优于或持平于\textbf{安全基线（有界线性曝光 + 全局白平衡，即各通道仅乘以有界标量增益）}时，才启用完整 PA-DCR；否则自动回退至安全基线。
 
-\subsection{跨镜头与跨相机 LOO 基准对比}
-我们在真实采集的多组跨焦段与跨相机数据集上进行了留一交叉验证（LOO）：包括 \texttt{tele\_to\_main}（vivo X300 Pro $3.5\times \to 1\times$，68 组）、\texttt{main\_to\_a6400}（vivo $1\times \to$ Sony A6400，35 组）与 \texttt{tele\_to\_a6400}（vivo $3.5\times \to$ Sony A6400，35 组）。如表~\ref{tab:loo} 所示，PA-DCR 在所有跨设备组合上均取得显著优于未对齐基线的表现，且单组中位拟合耗时从初期的 $539.5\text{ ms}$ 优化至 $83.8 \sim 133.0\text{ ms}$。
+在端侧部署（Android Camera2 + C++17 NDK）中，系统将连续映射 $\mathcal{T}(\mathbf{x})$ 预先烘焙为一张 $33\times 33\times 33$ 三维颜色查找表（3D LUT）。构建全部 $35,937$ 个网格点耗时不足 $2\text{ ms}$；随后对 $3072\times 4096$（约 $1258$ 万像素）全分辨率图像仅需执行一次纯点对点三线性插值，时间复杂度严格为 $O(HW)$，不涉及任何空间邻域卷积操作，因此在数学上 100\% 保留原始物理长焦的高频锐度与细节纹理。
 
-\begin{table}[h]
+\section{实验设计与全量结果分析（Experiments \& Analysis）}
+
+\subsection{实验平台、基准数据集与评测口径}
+为了从公开权威基准、大规模真实手机实拍、控制变量以及跨相机泛化四个维度全面验证 PA-DCR，本文构建了多层次实验体系：
+\begin{itemize}
+    \item \textbf{公开权威基准 Volga2K（ICCV 2025）}~\cite{cmkan2025iccv}：由华为 P40 Pro 主摄（Sony IMX700, RGGB）与长焦（Sony IMX608, RYYB）拍摄的严格配对数据集，共评测全量 $N=1,262$ 对图像，涵盖室内、室外、建筑与高饱和自然场景；
+    \item \textbf{大规模真实手机实拍数据集（vivo X300 Pro）}：从 $1,190$ 张真实多场景手机拍摄图像中，通过严格条件（同一子目录、EXIF 拍摄时间差 $\le 15\text{ s}$、4-DOF 尺度因子与 RANSAC 内点数双校验）精准筛选出 $480$ 组同场景主摄-长焦对，其中 $303$ 组通过 $\text{tele}\to\text{main}$ 严格配准，$204$ 组通过 $\text{main}\to\text{tele}$ 严格配准；
+    \item \textbf{固定 $4500\text{K}$ 白平衡控制变量与三摄全向数据集}：在 vivo X300 Pro 上锁定 $4500\text{K}$ 色温消除 AWB 干扰，并同步采集超广角（$0.6\times$）、主摄（$1\times$）与长焦（$3.5\times$）三摄全排列组合；
+    \item \textbf{跨相机 LOO 基准}：包含 $68$ 组跨镜头与 $35$ 组跨 Sony A6400 微单相机样本。
+\end{itemize}
+所有实验统一采用人眼感知色差 \textbf{CIEDE2000（$\Delta E_{00}$，Mean 与 Median，越低越好）} 与峰值信噪比 \textbf{PSNR（dB，越高越好）} 作为核心定量指标。
+
+\subsection{公开权威基准 Volga2K（$N=1,262$）横向与正反向对比}
+表~\ref{tab:volga2k} 给出了 Volga2K 全量 $1,262$ 组图像上，PA-DCR 与经典免训练方法（直方图匹配、线性 $3\times 3$ CCM、Reinhard~\cite{reinhard2001color}）的同台定量对比，同时给出了 PA-DCR 正向（$\text{Src}\to\text{Ref}$）与反向（$\text{Ref}\to\text{Src}$）双向全量成绩。
+
+\begin{table}[H]
 \centering
-\caption{跨镜头与跨相机 LOO 基准评测结果（$\Delta E_{00}$ 与拟合耗时）}
+\caption{Volga2K 全量数据集（华为 P40 Pro，$N=1,262$）多方法横向与正反向对比结果}
+\label{tab:volga2k}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{对比方法} & \textbf{免训练} & \textbf{Mean $\Delta E_{00}$ $\downarrow$} & \textbf{Median $\Delta E_{00}$ $\downarrow$} & \textbf{PSNR (dB) $\uparrow$} \\
+\midrule
+Unaligned（原图未对齐基线） & — & $7.53$ & $6.63$ & $21.64$ \\
+Histogram Matching（直方图匹配） & 是 & $5.24$ & $4.19$ & $24.89$ \\
+Linear $3\times 3$ CCM（线性域矩阵） & 是 & $5.20$ & $4.11$ & $24.11$ \\
+Reinhard (IEEE CG\&A 2001)~\cite{reinhard2001color} & 是 & $5.04$ & $4.03$ & $24.53$ \\
+\midrule
+\textbf{PA-DCR（本文正向 $\text{Src}\to\text{Ref}$）} & \textbf{是} & \textbf{4.66} & \textbf{3.59} & \textbf{25.09} \\
+\textbf{PA-DCR（本文反向 $\text{Ref}\to\text{Src}$）} & \textbf{是} & \textbf{4.85} & \textbf{3.82} & \textbf{25.05} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{结果深度分析：}
+\begin{enumerate}
+    \item \textbf{全面领先传统免训练基线}：面对 RGGB 与 RYYB 异构传感器带来的剧烈光谱与 ISP 差异，未对齐原图的中位色差高达 $6.63$（PSNR 仅 $21.64\text{ dB}$）。直方图匹配虽能拉齐单通道分布（PSNR $24.89\text{ dB}$），但因忽略跨通道串色，Mean $\Delta E_{00}$ 仍停留在 $5.24$；纯线性 $3\times 3$ CCM 因缺乏非线性阶调调节，PSNR 仅 $24.11\text{ dB}$。PA-DCR 将两者解耦联合后，在全部三项指标上均排名第一，正向将中位色差压缩至 $\mathbf{3.59}$（降幅 $45.9\%$），PSNR 提升 $+3.45\text{ dB}$。
+    \item \textbf{正反向对称优势与 cmKAN (ICCV 2025) 范式对比}：PA-DCR 在反向对齐（$\text{Ref}\to\text{Src}$）上同样无需任何训练，即可将中位色差压至 $\mathbf{3.82}$（降幅 $42.4\%$，PSNR $25.05\text{ dB}$）。相比之下，有监督模型 cmKAN~\cite{cmkan2025iccv} 属于单向网络，无法直接执行反向推理，且在跨设备零样本评测中（将 Volga2K 预训练模型直接迁移至 Hisense、iPad 等新设备）出现显著域偏移与负优化（$\Delta E_{76}$ 波动于 $9.18 \sim 16.69$）。图~\ref{fig:volga4way} 展示了三组 Volga2K 典型场景下“未处理原图 vs cmKAN vs PA-DCR 正向 vs PA-DCR 反向”的四联画中画（PiP）嵌套对比：可以直观观察到，无论正向还是反向，PA-DCR 均使中心嵌块与外围背景的矩形色差接缝几乎完全消失。
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{compare_volga2k_4way_multi.jpg}
+\caption{Volga2K 多场景四联画中画（PiP）嵌套视觉对比。从左至右依次为：(1) 未处理原图嵌套；(2) cmKAN (ICCV 2025) 推理嵌套；(3) PA-DCR 正向（$\text{Src}\to\text{Ref}$）嵌套；(4) PA-DCR 反向（$\text{Ref}\to\text{Src}$）嵌套。PA-DCR 在正反两个方向上均消除了中心嵌块与外围背景的色差接缝。}
+\label{fig:volga4way}
+\end{figure}
+
+\subsection{消融实验与按色偏难度分层分析（Volga2K, $N=300$）}
+为进一步揭示 PA-DCR 相比纯线性 $3\times 3$ CCM 的增益来源，我们在 Volga2K 前 $300$ 组图像上按初始色差大小将样本划分为三档难度：\textbf{轻度色偏（Easy: $\Delta E_{00} < 5, n=28$）}、\textbf{中度色偏（Medium: $5 \le \Delta E_{00} < 10, n=203$）} 与 \textbf{重度色偏（Hard: $\Delta E_{00} \ge 10, n=69$）}，定量对比结果见图~\ref{fig:ablation}。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{volga2k_difficulty_ablation.png}
+\caption{Volga2K ($N=300$) 按初始色差难度分层的消融对比结果（Unaligned vs Linear $3\times 3$ CCM vs PA-DCR）。初始色偏越严重，PA-DCR 相比纯线性矩阵的优势越显著。}
+\label{fig:ablation}
+\end{figure}
+
+\noindent\textbf{物理解析：} 在轻度色偏组（Easy），原图色差仅 $4.23$，两颗镜头的非线性色调映射差异较小，Linear CCM（$3.09$）与 PA-DCR（$2.83$）差距不大；然而在\textbf{重度色偏组（Hard）}，初始色差高达 $12.28$，往往伴随剧烈的曝光差与机内 LTM 局部对比度非线性失真。此时纯线性 $3\times 3$ 矩阵在数学上无法弯曲非线性阶调曲线，误差被卡在 $7.41$；而 PA-DCR 先由 $3\times 1\text{D}$ 单调曲线将非线性亮暗阶调拉平，再进线性域修正串色，直接将重度色偏压低至 $\mathbf{6.20}$（相比原图砍半降低 $49.5\%$，相比 Linear CCM 净降低 $1.21$）。这组分层消融实验从定量上印证了“非线性曲线与线性矩阵解耦”的不可替代性。
+
+\subsection{大规模真实手机实拍双向评测（vivo X300 Pro）与跨相机基准}
+在真实手机拍摄场景（vivo X300 Pro 严格配对的 $480$ 组同场景对）中，表~\ref{tab:vivo_large} 汇总了双向大样本评测成绩，图~\ref{fig:cdf} 展示了 $303$ 组 $\text{tele}\to\text{main}$ 的 $\Delta E_{00}$ 累计分布函数（CDF）与对齐前后散点分布。
+
+\begin{table}[H]
+\centering
+\caption{vivo X300 Pro 大规模真实手机拍摄场景双向评测结果（严格 EXIF 时间与 4-DOF 尺度校验）}
+\label{tab:vivo_large}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{对齐方向} & \textbf{严格有效样本数} & \textbf{对齐前 (Mean / Med)} & \textbf{PA-DCR (Mean / Med)} & \textbf{中位色差降幅} \\
+\midrule
+长焦 $\to$ 主摄（$\text{tele}\to\text{main}$） & $303 / 480$ & $11.57 / 8.94$ & $\mathbf{7.63 / 4.55}$ & $\downarrow 49.1\%$ \\
+主摄 $\to$ 长焦（$\text{main}\to\text{tele}$） & $204 / 480$ & $11.15 / 8.66$ & $\mathbf{7.72 / 4.99}$ & $\downarrow 42.4\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{stats_cdf_scatter.png}
+\caption{vivo X300 Pro 真实拍摄场景（$N=303$, $\text{tele}\to\text{main}$）的 $\Delta E_{00}$ 累计分布曲线（CDF，左）与对齐前后散点对比图（右）。绝大部分样本落在 $y=x$ 基准线下方，呈现显著的“初始色偏越大、对齐收益越高”趋势。}
+\label{fig:cdf}
+\end{figure}
+
+\noindent\textbf{内插 vs 外推差异分析：} 表~\ref{tab:vivo_large} 显示，$\text{tele}\to\text{main}$ 不仅配准有效率更高（$303$ vs $204$），且最终中位色差更优（$4.55$ vs $4.99$）。原因在于：长焦视野完全包含于主摄视野内部，$\text{tele}\to\text{main}$ 属于\textbf{100\% 色域内插}；而 $\text{main}\to\text{tele}$ 需以中心小视场推算主摄整张大画面的外围区域，属于\textbf{外推映射}。尽管存在外推挑战，借助 PA-DCR 的强先验正则化与 LOO 门控，$\text{main}\to\text{tele}$ 依然实现了 $42.4\%$ 的中位色差降幅。此外，表~\ref{tab:loo} 给出了跨镜头与跨 Sony A6400 微单相机的 LOO 基准评测，验证了框架在完全不同硬件生态间的跨设备泛化能力。
+
+\begin{table}[H]
+\centering
+\caption{跨镜头与跨相机（Sony A6400）LOO 基准评测结果（$\Delta E_{00}$ 与拟合耗时）}
 \label{tab:loo}
 \begin{tabular}{lcccc}
 \toprule
@@ -145,10 +264,11 @@ S_i \leftarrow \text{clip}\left(\frac{\mathbf{v}_i^T \mathbf{y}_i}{\mathbf{v}_i^
 \end{tabular}
 \end{table}
 
-\subsection{固定 $4500\text{K}$ 白平衡实拍基线对比}
-为排除自动白平衡（AWB）波动的干扰，我们在 vivo X300 Pro 上将主摄与长焦的白平衡均手动锁定为 $4500\text{K}$，并采用画中画（PiP）硬边嵌回方式直观检验色彩一致性。表~\ref{tab:4500k} 与图~\ref{fig:compare} 展示了实测结果：即便锁定白平衡，原相机双摄仍存在 $\Delta E_{00} = 7.05 \sim 14.70$ 的明显色差；经 PA-DCR 对齐后，中位色差降低 $75\% \sim 87\%$。
+\subsection{固定 $4500\text{K}$ 控制变量实验与三摄全向排列组合实验}
+\label{sec:exp_4500k}
+为彻底排除自动白平衡（AWB）随机波动的干扰，我们在 vivo X300 Pro 上将主摄与长焦的白平衡均手动锁定为 $4500\text{K}$。表~\ref{tab:4500k} 与图~\ref{fig:compare} 表明：即便锁定色温，原相机双摄仍存在 $\Delta E_{00} = 7.05 \sim 14.70$ 的巨大色差；经 PA-DCR 对齐后，中位色差降低 $75\% \sim 87\%$（压低至 $1.50 \sim 2.91$）。在日常室内四类材质场景（纸巾盒与毛绒玩偶、面桶与木柜、磨砂绿水杯、红盒与苹果）的连续实拍中，中位 $\Delta E_{00}$ 稳定在 $0.94 \sim 3.41$，部分场景已低于人眼可分辨阈值（$\Delta E_{00} < 1.5$）。
 
-\begin{table}[h]
+\begin{table}[H]
 \centering
 \caption{固定 $4500\text{K}$ 白平衡下原相机与 PA-DCR 的色差对比（$\Delta E_{00}$，越低越好）}
 \label{tab:4500k}
@@ -163,37 +283,18 @@ S_i \leftarrow \text{clip}\left(\frac{\mathbf{v}_i^T \mathbf{y}_i}{\mathbf{v}_i^
 \end{tabular}
 \end{table}
 
-\begin{figure}[h]
+\begin{figure}[H]
 \centering
 \includegraphics[width=0.48\textwidth]{compare_stapler_4500k.jpg}
+\hfill
 \includegraphics[width=0.48\textwidth]{compare_keyboard_4500k.jpg}
-\caption{固定 $4500\text{K}$ 白平衡下的画中画硬边嵌回对比（左：订书机与绿袋子；右：银色键盘。每组左侧为原相机直接嵌回，右侧为 PA-DCR 对齐后嵌回）。}
+\caption{固定 $4500\text{K}$ 白平衡下的画中画（PiP）硬边嵌回对比。左图：订书机场景（$\Delta E_{00}$ 由 $7.05$ 降至 $3.04$）；右图：银色键盘场景（$\Delta E_{00}$ 由 $14.70$ 降至 $3.14$）。左侧为原相机，右侧为 PA-DCR 对齐后效果。}
 \label{fig:compare}
 \end{figure}
 
-\subsection{多场景实拍泛化性与端侧耗时}
-我们在日常室内多种材质与光照场景下进行了连续实拍测试（表~\ref{tab:scenes}），中位 $\Delta E_{00}$ 稳定在 $0.94 \sim 3.25$ 之间，部分场景已低于人眼可分辨阈值（$\Delta E_{00} < 1.5$）。在端侧 Android 手机（骁龙/天玑平台）上，完整处理一张 $3072\times 4096$ 全分辨率图像的总耗时约为 $200 \sim 260\text{ ms}$。
+进一步地，我们在同一室内场景同步采集了 vivo X300 Pro 的超广角（$0.6\times$）、主摄（$1\times$）与长焦（$3.5\times$）三摄图像，完成了全部 6 个方向的排列组合测试（表~\ref{tab:tricam}）。
 
-\begin{table}[h]
-\centering
-\caption{多场景实拍泛化性测试结果（$\Delta E_{00}$）}
-\label{tab:scenes}
-\begin{tabular}{lcc}
-\toprule
-\textbf{实拍场景} & \textbf{Mean $\Delta E_{00}$} & \textbf{Median $\Delta E_{00}$} \\
-\midrule
-纸巾盒与毛绒玩偶 & \textbf{1.10} & \textbf{0.94} \\
-西红柿鸡蛋面桶与木柜 & \textbf{1.83} & \textbf{1.32} \\
-磨砂绿水杯与桌面 & \textbf{2.25} & \textbf{1.59} \\
-红盒与苹果 & \textbf{3.96} & \textbf{3.41} \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{三摄全向对齐实验（$0.6\times \leftrightarrow 1\times \leftrightarrow 3.5\times$）}
-为验证 PA-DCR 在不同焦段与任意对齐方向上的通用性，我们在同一室内场景下同步采集了 vivo X300 Pro 的超广角（$0.6\times$）、主摄（$1\times$）与长焦（$3.5\times$）三摄图像，并分别测试了四个方向的色彩对齐效果（表~\ref{tab:tricam}）。实验表明：无论以主摄作为中心枢纽（`tele -> main` 与 `wide -> main`），还是反向将大视场镜头对齐至小视场镜头（`main -> tele` 与 `main -> wide`），PA-DCR 均能将中位色差稳定压缩至 $3.07 \sim 3.63$ 之间。同时，`tele -> main`（$3.07$）略优于 `main -> tele`（$3.63$），验证了以高画质主摄作为参考基准（内插而非外推）在多摄系统中的工程优越性。
-
-\begin{table}[h]
+\begin{table}[H]
 \centering
 \caption{三摄全向排列组合色彩对齐实测结果（vivo X300 Pro，$\Delta E_{00}$ 越低越好）}
 \label{tab:tricam}
@@ -211,12 +312,12 @@ S_i \leftarrow \text{clip}\left(\frac{\mathbf{v}_i^T \mathbf{y}_i}{\mathbf{v}_i^
 \end{tabular}
 \end{table}
 
-\subsection{消融实验与端侧耗时分析}
-为验证 PA-DCR 各核心模块的必要性，我们在室内实拍基准上对比了四种退化变体：（1）仅使用线性域 $3\times 3$ CCM；（2）仅使用 sRGB 域 $3\times 1\text{D}$ 色调曲线；（3）关闭 LOO 自适应门控；（4）完整 PA-DCR 框架。实验表明，仅使用 $3\times 3$ CCM 无法消除两颗镜头在机内局部色调映射（LTM）与伽马曲线上的非线性差异；而仅使用 $3\times 1\text{D}$ 曲线则无法修正传感器光谱响应差异导致的通道串色（如木质纹理与绿色植物的色相偏移）。只有将两者在物理意义明确的域内解耦联合，才能在所有测试场景中实现稳定的低色差。
+\noindent\textbf{多摄系统架构启示：} 表~\ref{tab:tricam} 揭示了一个极具工程价值的定量规律：当直接跨越 $5.8\times$ 超大倍率（长焦 $\leftrightarrow$ 广角）时，长焦画面在广角中仅占不到 $3\%$ 面积，RANSAC 有效内点骤降至 6 个，近距离多镜头光心视差导致配准精度显著下降；而\textbf{以主摄（$1\times$）作为中心枢纽（Hub）}分别连接长焦（$3.5\times$）与广角（$0.6\times$）时，内点数充足（$25 \sim 151$），可将三摄中位色差稳定统一至 $3.07 \sim 3.29$。
 
-同时，我们在 vivo X300 Pro 手机端（C++17 NDK）统计了处理一张 $3072\times 4096$ 全分辨率长焦图像的各阶段耗时（表~\ref{tab:runtime}）。整个端到端管线总耗时稳定在 $200 \sim 260\text{ ms}$ 之间，其中几何配准与 PA-DCR 参数拟合仅占总耗时的约 $15\%$，绝大部分时间（约 $85\%$）用于全分辨率三线性插值渲染，完全满足移动端拍照后处理的实时性要求。
+\subsection{Android 端侧全分辨率耗时拆解}
+在 vivo X300 Pro 手机端（Android Camera2 + C++17 NDK），表~\ref{tab:runtime} 统计了处理一张 $3072\times 4096$ 全分辨率长焦图像的各阶段耗时。端到端总耗时仅约 $235\text{ ms}$，其中配准、PA-DCR 拟合与 LOO 门控合计仅占 $15.1\%$，绝大部分耗时用于全分辨率三线性插值渲染，完全满足移动端拍照后处理的实时性要求。
 
-\begin{table}[h]
+\begin{table}[H]
 \centering
 \caption{Android 端侧处理 $3072\times 4096$ 全分辨率图像的各阶段耗时拆解}
 \label{tab:runtime}
@@ -227,7 +328,7 @@ S_i \leftarrow \text{clip}\left(\frac{\mathbf{v}_i^T \mathbf{y}_i}{\mathbf{v}_i^
 图像降采样与 4-DOF 几何配准（ORB + RANSAC） & 18.5 & 7.9 \\
 PA-DCR 两阶段拟合（ALS + PAV + Linear CCM） & 12.2 & 5.2 \\
 LOO 留一交叉验证自适应门控 & 4.8 & 2.0 \\
-$33^3$ 3D LUT 烘焙 & 1.5 & 0.6 \\
+$33^3$ 3D LUT 烘焙（$35,937$ 网格点） & 1.5 & 0.6 \\
 全分辨率 $3072\times 4096$ 三线性插值渲染 & 198.0 & 84.3 \\
 \midrule
 \textbf{端到端总计（Total）} & \textbf{235.0} & \textbf{100.0} \\
@@ -235,15 +336,17 @@ $33^3$ 3D LUT 烘焙 & 1.5 & 0.6 \\
 \end{tabular}
 \end{table}
 
-\section{结果与讨论（Results \& Discussion）}
-\textbf{为什么固定白平衡依然存在大色差？} 实验证明，白平衡（AWB）仅补偿了光源色温的全局通道增益，而主摄与长焦传感器的光谱响应曲线（Spectral Sensitivity）、红外截止滤光片特性以及 ISP 机内非线性色调映射（LTM/CRF）存在本质差异。因此，即使将双摄白平衡同时锁定在 $4500\text{K}$，两者在相同物体上的色彩呈现仍会有显著偏差，必须通过 $3\times 1\text{D}$ 单调曲线与线性域 $3\times 3$ CCM 的联合解耦才能彻底拉平。
+\section{结果与深度讨论（Results \& Discussion）}
+\textbf{1. 为什么固定白平衡依然存在大色差？} 固定 $4500\text{K}$ 实验证明，白平衡仅补偿了光源色温的全局通道增益，而主摄与长焦传感器的光谱灵敏度曲线、红外截止滤光片特性以及 ISP 机内非线性局部色调映射（LTM/CRF）存在本质差异，必须通过 $3\times 1\text{D}$ 单调曲线与线性域 $3\times 3$ CCM 的解耦联合才能彻底拉平。
 
-\textbf{为什么 $33^3$ 3D LUT 能 100\% 保留长焦高频锐度？} 传统基于深度学习的图像到图像（Image-to-Image）色彩迁移网络往往包含多层卷积与下采样-上采样结构，在改变颜色的同时不可避免地会平滑高频纹理或引入伪影。相比之下，PA-DCR 学习的是一组全局连续的像素级色彩映射函数，并通过 $33^3$ 3D LUT 进行点对点查表映射，不涉及任何空间邻域卷积操作，因此在数学上严格保证了原始长焦图像的空间频率与细节锐度零损失。
+\textbf{2. 为什么 $33^3$ 3D LUT 能 100\% 保留长焦高频锐度？} 基于深度学习的图像到图像网络包含多层卷积与下采样-上采样操作，不可避免地会平滑高频纹理或引入伪影。PA-DCR 学习的是全局连续的像素级颜色映射，并通过 $33^3$ 3D LUT 进行点对点查表插值，不涉及任何空间邻域混合，因此在数学上严格保证了原始物理长焦的空间频率与锐度零损失。
 
-\textbf{局限性与未来工作}：当前全局 PA-DCR 假设画面色偏在空间上是一致的。在极暗光、强混合光源（例如室内冷光灯与室外暖光同时照射）或两颗镜头暗角（Vignetting）差异极大的场景下，画面边缘区域仍可能残留轻微亮度或色度梯度。未来可引入轻量级 $16\times 16$ 低频空间残差场，在不损伤高频锐度的前提下进一步消除空间非均匀性。
+\textbf{3. 近景视差与远景零视差的几何边界}：在极近景（拍摄距离 $20 \sim 40\text{ cm}$）下，多颗镜头物理光心间距会引发前景与背景的透视视差，4-DOF 相似变换只能严格对齐主平面；而在中远景（$>2\text{ m}$）下视差趋近于零，三摄嵌套边缘将完全严丝合缝。同时，在主摄对齐长焦的边缘外推区域，由于不存在长焦参考真值并排对照，只要边缘不出现色块断层或极端偏色，人眼主观视觉便高度自然，而正则化与 LOO 门控恰好牢牢守住了这一底线。
+
+\textbf{4. 局限性与未来工作}：当前全局 PA-DCR 假设画面色偏在空间上是一致的。在极暗光、强混合光源（室内冷光与室外暖光交界）或两颗镜头暗角（Vignetting）差异极大的场景下，画面边缘仍可能残留轻微亮度或色度梯度。未来可引入轻量级 $16\times 16$ 低频空间残差场，在不损伤高频锐度的前提下进一步消除空间非均匀性。
 
 \section{结论（Conclusion）}
-本文提出并开源了免训练的 PA-DCR 跨镜头色彩对齐框架，通过解耦 $3\times 1\text{D}$ 单调色调曲线与线性域 $3\times 3$ CCM，结合 LOO 自适应门控与 $33^3$ 3D LUT 端侧加速，在手机端实现了零高频损伤、毫秒级且肉眼几乎无色差的多摄色彩统一。
+本文从“双摄重叠区域即天然在线监督信号”这一物理直觉出发，提出并开源了免训练、双向对称的 PA-DCR 跨镜头色彩对齐框架。通过将 sRGB 域 $3\times 1\text{D}$ 单调保序曲线与线性域 $3\times 3$ 色彩校正矩阵解耦求解，结合空间分块 LOO 自适应门控与 $33^3$ 3D LUT 端侧查表加速，PA-DCR 在 Volga2K 全量 $1,262$ 组正反向基准、vivo X300 Pro 大规模实拍与三摄全向测试中均显著优于经典免训练方法，并克服了有监督深度学习跨设备掉点与单向推理的局限，在手机端实现了 $235\text{ ms}$、零高频损伤的高精度多摄色彩统一。
 
 \begin{thebibliography}{55}
 \bibitem{reinhard2001color} E. Reinhard, M. Adhikhmin, B. Gooch, and P. Shirley, ``Color transfer between images,'' \textit{IEEE Computer Graphics and Applications}, vol. 21, no. 5, pp. 34--41, 2001.
@@ -280,6 +383,7 @@ $33^3$ 3D LUT 烘焙 & 1.5 & 0.6 \\
 \bibitem{wang2021real} T. Wang, Y. Li, J. Peng, Y. Ma, X. Wang, F. Song, and Y. Yan, ``Real-time image enhancer via learnable spatial-aware 3D lookup tables,'' in \textit{Proc. IEEE ICCV}, 2021, pp. 2471--2480.
 \bibitem{yang2022adaint} C. Yang, M. Jin, X. Jia, Y. Xu, and Y. Chen, ``AdaInt: Learning adaptive intervals for 3D lookup tables on real-time image enhancement,'' in \textit{Proc. IEEE CVPR}, 2022, pp. 17522--17531.
 \bibitem{liu20234dlut} C. Liu, H. Yang, J. Fu, and X. Qian, ``4D LUT: Learnable context-aware 4D lookup table for image enhancement,'' \textit{IEEE Trans. Image Processing}, vol. 32, pp. 4742--4756, 2023.
+\bibitem{cmkan2025iccv} G. Perevozchikov et al., ``Color matching using hypernetwork-based Kolmogorov-Arnold networks,'' in \textit{Proc. IEEE/CVF International Conference on Computer Vision (ICCV)}, 2025, pp. 7099--7109, doi: 10.1109/ICCV51701.2025.00667.
 \bibitem{zhang2019zoom} X. Zhang, Q. Chen, R. Ng, and V. Koltun, ``Zoom to learn, learn to zoom,'' in \textit{Proc. IEEE CVPR}, 2019, pp. 3762--3770.
 \bibitem{wang2021dual} T. Wang, J. Xie, W. Sun, Q. Yan, and Q. Chen, ``Dual-camera super-resolution with aligned attention modules,'' in \textit{Proc. IEEE ICCV}, 2021, pp. 2001--2010.
 \bibitem{lai2022cross} W.-S. Lai, Y. Shih, L.-C. Chu, X. Wu, S.-F. Tsai, M. Krainin, D. Sun, and C.-K. Liang, ``Face deblurring using dual camera fusion on mobile phones,'' \textit{ACM Trans. Graphics (TOG)}, vol. 41, no. 4, pp. 1--16, 2022.
